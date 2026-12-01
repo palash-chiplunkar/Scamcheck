@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ScamCheck - Offline Scam Message Risk Indicator</title>
+<style>
+  :root {
+    --bg: #f3f6f9; --card: #ffffff; --text: #1b2733; --muted: #5b6b7a; --line: #d5dde5;
+    --low: #1f8a4c; --medium: #c77700; --high: #c62828; --mark: #ffe08a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 16px 48px; background: var(--bg); color: var(--text);
+         font-family: "Segoe UI", Tahoma, Arial, sans-serif; line-height: 1.5; }
+  .wrap { max-width: 680px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; font-size: 1.9rem; }
+  .sub { margin: 0 0 8px; color: var(--muted); }
+  .privacy { margin: 0 0 20px; font-size: 0.9rem; color: var(--low); font-weight: 600; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  textarea { width: 100%; min-height: 130px; padding: 10px; resize: vertical;
+             border: 1px solid var(--line); border-radius: 6px; font: inherit; color: inherit; }
+  select { width: 100%; padding: 8px; margin-top: 6px; font: inherit; border: 1px solid var(--line); border-radius: 6px; }
+  button { margin-top: 10px; padding: 10px 22px; border: 0; border-radius: 6px;
+           background: #1d4e89; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  button:hover { background: #163c6b; }
+  button.secondary { background: #e4eaf0; color: #1b2733; margin-left: 8px; }
+  button.secondary:hover { background: #d3dce5; }
+  :focus-visible { outline: 3px solid #1d4e89; outline-offset: 2px; }
+
+  .score-row { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+  .score-num { font-size: 3rem; font-weight: 700; line-height: 1; }
+  .score-level { font-size: 1.2rem; font-weight: 600; }
+  .track { height: 16px; background: #e4eaf0; border-radius: 8px; overflow: hidden; }
+  .fill { height: 100%; width: 0; border-radius: 8px; transition: width 0.5s; }
+  .scale { display: flex; justify-content: space-between; font-size: 0.8rem; color: var(--muted); margin-top: 4px; }
+  .level-Low { color: var(--low); } .level-Medium { color: var(--medium); } .level-High { color: var(--high); }
+  .bg-Low { background: var(--low); } .bg-Medium { background: var(--medium); } .bg-High { background: var(--high); }
+  .advice { margin: 12px 0 0; padding: 10px 12px; background: #fff8e1; border: 1px solid #ffe082; border-radius: 6px; }
+
+  h2 { margin: 0 0 10px; font-size: 1.1rem; }
+  .msg { white-space: pre-wrap; word-wrap: break-word; }
+  mark { background: var(--mark); color: inherit; padding: 0 2px; border-radius: 3px; }
+  .flag { padding: 10px 0; border-top: 1px solid var(--line); }
+  .flag:first-of-type { border-top: 0; padding-top: 0; }
+  .flag-top { display: flex; justify-content: space-between; gap: 10px; font-weight: 600; }
+  .flag-top span:first-child { word-break: break-word; }
+  .flag-pts { white-space: nowrap; color: var(--high); }
+  .flag-pts.good { color: var(--low); }
+  .flag-why { margin: 2px 0 0; color: var(--muted); }
+  .note { color: var(--muted); margin: 0; }
+  .disclaimer { font-size: 0.85rem; color: var(--muted); text-align: center; margin-top: 8px; }
+  @media (prefers-reduced-motion: reduce) { .fill { transition: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>ScamCheck</h1>
+  <p class="sub">Paste a message or link you received. We look for common scam signs.</p>
+  <p class="privacy">100% offline. Your message never leaves this device.</p>
+
+  <div class="card">
+    <label for="examplePick"><strong>Try an example</strong> (optional)</label>
+    <select id="examplePick"></select>
+  </div>
+
+  <div class="card">
+    <label for="msgBox"><strong>Message to check</strong></label>
+    <textarea id="msgBox" placeholder="Paste a message here"></textarea>
+    <button id="checkBtn" type="button">Check message</button>
+    <button id="clearBtn" type="button" class="secondary">Clear</button>
+  </div>
+
+  <div id="results" hidden>
+    <div class="card" aria-live="polite">
+      <div class="score-row">
+        <span class="score-num" id="scoreNum">0</span>
+        <span class="score-level" id="scoreLevel">Low</span>
+      </div>
+      <div class="track"><div class="fill" id="scoreFill"></div></div>
+      <div class="scale"><span>0</span><span>Low to 29</span><span>Medium to 59</span><span>High to 100</span></div>
+      <p class="advice" id="adviceBox"></p>
+    </div>
+    <div class="card">
+      <h2>Your message, with warning signs marked</h2>
+      <div class="msg" id="msgOut"></div>
+    </div>
+    <div class="card">
+      <h2>Why this score</h2>
+      <div id="flagList"></div>
+    </div>
+  </div>
+
+  <p class="disclaimer">ScamCheck is a risk indicator, not a guarantee. If you are unsure, contact the company using the number on its official website or app.</p>
+</div>
+
+<!-- ===================== ENGINE: rules, link checker, scoring (Palash and Jiyansh) ===================== -->
+<script>
+// =====================================================================
+// ZONE 1: SCAM RULES (Jiyansh can expand this list anytime)
+// Categories: data, urgency, kyc, refund, prize, delivery, money,
+//             authority, loan, action
+// =====================================================================
+var RULES = [
+  // ---- 1. OTP / PIN / PASSWORD / IDENTITY ----
+  { phrase: "share otp",             category: "data", points: 30, explain: "Real banks never ask you to share your OTP." },
+  { phrase: "share your otp",        category: "data", points: 30, explain: "Real banks never ask you to share your OTP." },
+  { phrase: "send otp",              category: "data", points: 30, explain: "Never send your OTP to anyone." },
+  { phrase: "send your otp",         category: "data", points: 30, explain: "Never send your OTP to anyone." },
+  { phrase: "give otp",              category: "data", points: 30, explain: "Never give your OTP to anyone, even if they sound official." },
+  { phrase: "tell us the otp",       category: "data", points: 30, explain: "Never tell your OTP to anyone." },
+  { phrase: "forward the otp",       category: "data", points: 30, explain: "Never forward your OTP to anyone." },
+  { phrase: "enter otp",             category: "data", points: 15, explain: "Be careful where you enter an OTP. Fake pages steal it." },
+  { phrase: "otp bhejo",             category: "data", points: 30, explain: "Asking you to send OTP (Hindi)." },
+  { phrase: "your pin",              category: "data", points: 20, explain: "Nobody genuine will ask for your PIN." },
+  { phrase: "share pin",             category: "data", points: 30, explain: "Never share your PIN." },
+  { phrase: "atm pin",               category: "data", points: 25, explain: "Your ATM PIN should only be typed at an ATM." },
+  { phrase: "upi pin",               category: "data", points: 30, explain: "You only enter your UPI PIN to SEND money, never to receive it." },
+  { phrase: "enter upi pin",         category: "data", points: 30, explain: "Entering a UPI PIN always deducts money from your account." },
+  { phrase: "cvv",                   category: "data", points: 25, explain: "Your card CVV should never be shared over a message." },
+  { phrase: "card number",           category: "data", points: 15, explain: "Asking for your full card number is a warning sign." },
+  { phrase: "card details",          category: "data", points: 20, explain: "Genuine banks do not collect card details by message." },
+  { phrase: "net banking password",  category: "data", points: 25, explain: "Never share your net banking password." },
+  { phrase: "password",              category: "data", points: 10, explain: "Messages asking for passwords are suspicious." },
+  { phrase: "aadhaar number",        category: "data", points: 15, explain: "Scammers collect Aadhaar details to steal your identity." },
+  { phrase: "pan number",            category: "data", points: 15, explain: "Scammers collect PAN details to steal your identity." },
+  { phrase: "expiry date",           category: "data", points: 10, explain: "Card expiry date requests are a phishing sign." },
+
+  // ---- 2. URGENCY & FEAR TACTICS ----
+  { phrase: "account will be blocked",   category: "urgency", points: 25, explain: "Threatening to block your account is a pressure trick." },
+  { phrase: "account has been blocked",  category: "urgency", points: 25, explain: "Scare message to make you click a link in panic." },
+  { phrase: "account will be suspended", category: "urgency", points: 25, explain: "Threatening to suspend your account is a pressure trick." },
+  { phrase: "account suspended",         category: "urgency", points: 20, explain: "Scare message to make you click a link in panic." },
+  { phrase: "account blocked",           category: "urgency", points: 20, explain: "Scare message to make you click a link in panic." },
+  { phrase: "account will be closed",    category: "urgency", points: 20, explain: "Threatening to close your account is a pressure trick." },
+  { phrase: "sim will be blocked",       category: "urgency", points: 25, explain: "Telecom companies do not block SIMs via random SMS links." },
+  { phrase: "number will be disconnected", category: "urgency", points: 25, explain: "Fake SIM disconnection threats are a common scam." },
+  { phrase: "immediately",               category: "urgency", points: 10, explain: "Scammers push you to act right now so you do not think." },
+  { phrase: "urgent",                    category: "urgency", points: 10, explain: "Urgent wording is a common pressure tactic." },
+  { phrase: "urgently",                  category: "urgency", points: 10, explain: "Urgent wording is a common pressure tactic." },
+  { phrase: "within 24 hours",           category: "urgency", points: 15, explain: "A short deadline is used to create panic." },
+  { phrase: "within 2 hours",            category: "urgency", points: 18, explain: "An ultra-short deadline is used to rush you." },
+  { phrase: "expires today",             category: "urgency", points: 15, explain: "A same-day deadline is used to create panic." },
+  { phrase: "last warning",              category: "urgency", points: 20, explain: "Threatening final warnings are a scare tactic." },
+  { phrase: "final notice",              category: "urgency", points: 15, explain: "Scammers use fake final notices to rush you." },
+  { phrase: "act now",                   category: "urgency", points: 15, explain: "Pressure to act now is a scam tactic." },
+  { phrase: "legal action",              category: "urgency", points: 20, explain: "Threats of legal action by message are a scare tactic." },
+  { phrase: "avoid penalty",             category: "urgency", points: 15, explain: "Fake penalties are used to frighten you." },
+  { phrase: "dear customer",             category: "urgency", points: 8,  explain: "Genuine banks usually use your name, not a generic greeting." },
+  { phrase: "dear user",                 category: "urgency", points: 8,  explain: "Generic greetings are common in mass scam messages." },
+  { phrase: "turant",                    category: "urgency", points: 10, explain: "Pressure to act immediately (Hindi: turant)." },
+  { phrase: "aapka account band",        category: "urgency", points: 25, explain: "Scare message saying your account will be closed (Hindi)." },
+
+  // ---- 3. FAKE AUTHORITY / DIGITAL ARREST / POLICE (Huge in India) ----
+  { phrase: "digital arrest",        category: "authority", points: 30, explain: "Police or CBI NEVER conduct 'digital arrests' over video call or message." },
+  { phrase: "cyber crime",           category: "authority", points: 20, explain: "Scammers impersonate Cyber Crime officials to extort money." },
+  { phrase: "cyber cell",            category: "authority", points: 20, explain: "Fake Cyber Cell warnings are used to intimidate victims." },
+  { phrase: "arrest warrant",        category: "authority", points: 30, explain: "Arrest warrants are never sent via SMS or WhatsApp." },
+  { phrase: "money laundering",      category: "authority", points: 25, explain: "Scammers falsely accuse victims of money laundering to create panic." },
+  { phrase: "trai",                  category: "authority", points: 20, explain: "TRAI never messages individuals threatening to disconnect mobile numbers." },
+  { phrase: "cbi",                   category: "authority", points: 25, explain: "Scammers pretend to be CBI officers to demand money." },
+  { phrase: "narcotics",             category: "authority", points: 25, explain: "Fake 'drugs found in your parcel' threats are a classic extortion scam." },
+  { phrase: "parcel seized",         category: "authority", points: 25, explain: "Fake seized parcel warnings are used to extort money." },
+  { phrase: "customs department",    category: "authority", points: 20, explain: "Customs officials do not ask for personal UPI transfers." },
+  { phrase: "police complaint",      category: "authority", points: 18, explain: "Fake police complaint threats are meant to scare you into paying." },
+
+  // ---- 4. KYC & ACCOUNT VERIFICATION ----
+  { phrase: "kyc",                   category: "kyc", points: 10, explain: "Fake KYC messages are one of the most common scams." },
+  { phrase: "kyc expired",           category: "kyc", points: 20, explain: "Banks do not cancel accounts through random SMS links." },
+  { phrase: "kyc update",            category: "kyc", points: 15, explain: "Fake KYC update links steal your details." },
+  { phrase: "update kyc",            category: "kyc", points: 15, explain: "Fake KYC update links steal your details." },
+  { phrase: "kyc pending",           category: "kyc", points: 15, explain: "Fake KYC pending alerts are a common trick." },
+  { phrase: "update your kyc",       category: "kyc", points: 20, explain: "Do KYC only through the official bank app or branch." },
+  { phrase: "complete your kyc",     category: "kyc", points: 15, explain: "Do KYC only through the official bank app or branch." },
+  { phrase: "re kyc",                category: "kyc", points: 15, explain: "Fake Re-KYC links are used to phish login details." },
+  { phrase: "verify your account",   category: "kyc", points: 15, explain: "Fake verification requests lead to phishing pages." },
+  { phrase: "verify your details",   category: "kyc", points: 15, explain: "Fake verification requests lead to phishing pages." },
+  { phrase: "update your pan",       category: "kyc", points: 20, explain: "Scammers ask for PAN or Aadhaar to steal your identity." },
+  { phrase: "link your pan",         category: "kyc", points: 18, explain: "Fake PAN linking alerts lead to phishing sites." },
+  { phrase: "pan will be blocked",   category: "kyc", points: 25, explain: "Your PAN card cannot be blocked by an SMS." },
+  { phrase: "kyc update karo",       category: "kyc", points: 20, explain: "Fake KYC update request (Hindi)." },
+
+  // ---- 5. REFUND, UPI & UTILITY BILLS ----
+  { phrase: "refund",                category: "refund", points: 10, explain: "Fake refund messages try to make you approve a payment." },
+  { phrase: "claim your refund",     category: "refund", points: 25, explain: "Refund claims usually lead to fake payment pages." },
+  { phrase: "refund is pending",     category: "refund", points: 20, explain: "Fake pending refunds are a common trick." },
+  { phrase: "income tax refund",     category: "refund", points: 25, explain: "Tax refunds are deposited directly, never via SMS links." },
+  { phrase: "approve the request",   category: "refund", points: 25, explain: "Approving a UPI request sends money out, it never brings money in." },
+  { phrase: "accept the request",    category: "refund", points: 25, explain: "Accepting a UPI request sends money out, it never brings money in." },
+  { phrase: "collect request",       category: "refund", points: 25, explain: "A collect request takes money from you." },
+  { phrase: "scan qr to receive",    category: "refund", points: 30, explain: "Scanning a QR code only SENDS money; you never scan to receive money." },
+  { phrase: "scan to receive",       category: "refund", points: 30, explain: "You never need to scan a QR code to receive money." },
+  { phrase: "electricity will be disconnected", category: "refund", points: 30, explain: "Fake electricity disconnection threats are a popular scam." },
+  { phrase: "power will be disconnected",       category: "refund", points: 30, explain: "Fake electricity disconnection threats are a popular scam." },
+  { phrase: "bill is unpaid",        category: "refund", points: 20, explain: "Fake unpaid bill threats are used to scare you." },
+  { phrase: "sent by mistake",       category: "refund", points: 20, explain: "Scammers claim a wrong transfer to get you to send money back." },
+  { phrase: "credited by mistake",   category: "refund", points: 20, explain: "Verify your actual bank statement before returning any 'mistaken' transfer." },
+  { phrase: "cashback",              category: "refund", points: 10, explain: "Cashback offers are often used as bait." },
+
+  // ---- 6. PRIZES & REWARDS ----
+  { phrase: "you have won",          category: "prize", points: 25, explain: "Unexpected prizes are almost always a trick." },
+  { phrase: "you won",               category: "prize", points: 20, explain: "Unexpected prizes are almost always a trick." },
+  { phrase: "congratulations",       category: "prize", points: 10, explain: "Often used to start a fake prize message." },
+  { phrase: "lottery",               category: "prize", points: 20, explain: "You cannot win a lottery you never entered." },
+  { phrase: "lucky draw",            category: "prize", points: 25, explain: "Fake lucky draws are used to collect your details." },
+  { phrase: "claim your reward",     category: "prize", points: 25, explain: "Reward claims usually lead to fake payment pages." },
+  { phrase: "claim your prize",      category: "prize", points: 25, explain: "Prize claims usually lead to fake payment pages." },
+  { phrase: "reward points",         category: "prize", points: 15, explain: "Expiring reward points are a common bait." },
+  { phrase: "points expiring",       category: "prize", points: 18, explain: "Fake expiring points links steal card details." },
+  { phrase: "free gift",             category: "prize", points: 15, explain: "Free gifts are used as bait." },
+  { phrase: "gift voucher",          category: "prize", points: 15, explain: "Fake vouchers lead to phishing pages." },
+  { phrase: "kbc",                   category: "prize", points: 25, explain: "Fake KBC lottery messages are a well-known scam." },
+
+  // ---- 7. COURIER & DELIVERY ----
+  { phrase: "delivery failed",       category: "delivery", points: 20, explain: "Fake failed delivery messages lead to phishing links." },
+  { phrase: "parcel is held",        category: "delivery", points: 20, explain: "Fake held parcel messages are a common scam." },
+  { phrase: "package on hold",       category: "delivery", points: 20, explain: "Fake held package alerts trick you into entering card details." },
+  { phrase: "address is incomplete", category: "delivery", points: 20, explain: "Scammers use fake address errors to make you click a link." },
+  { phrase: "update delivery address", category: "delivery", points: 20, explain: "Fake courier address links steal card numbers." },
+  { phrase: "redelivery fee",        category: "delivery", points: 25, explain: "Genuine couriers do not ask for fees by SMS link." },
+  { phrase: "customs fee",           category: "delivery", points: 20, explain: "Fake customs fee demands are a common trick." },
+  { phrase: "pay a small fee",       category: "delivery", points: 20, explain: "Small fee requests are used to steal card details." },
+
+  // ---- 8. JOBS, LOANS & INVESTMENTS ----
+  { phrase: "work from home",        category: "money", points: 15, explain: "Unsolicited work-from-home offers are a common bait." },
+  { phrase: "part time job",         category: "money", points: 15, explain: "Fake part-time job messages target students and job seekers." },
+  { phrase: "earn per day",          category: "money", points: 25, explain: "Unrealistic daily earnings are a classic scam." },
+  { phrase: "daily income",          category: "money", points: 20, explain: "Promises of easy daily income are a major red flag." },
+  { phrase: "double your money",     category: "money", points: 30, explain: "Nobody can double your money safely." },
+  { phrase: "paisa double",          category: "money", points: 30, explain: "Money-doubling schemes are always fraudulent." },
+  { phrase: "guaranteed returns",    category: "money", points: 25, explain: "Guaranteed returns do not exist in real investing." },
+  { phrase: "join our telegram",     category: "money", points: 20, explain: "Scam groups move victims to Telegram to avoid tracking." },
+  { phrase: "telegram channel",      category: "money", points: 15, explain: "Investment tips on random Telegram channels are often pump-and-dump scams." },
+  { phrase: "task and earn",         category: "money", points: 25, explain: "Prepaid 'like & subscribe' task scams steal deposits." },
+  { phrase: "like and subscribe",    category: "money", points: 18, explain: "Paid YouTube/Instagram liking tasks are a notorious scam." },
+  { phrase: "pre approved loan",     category: "loan",  points: 18, explain: "Fake pre-approved loans ask for upfront 'processing fees'." },
+  { phrase: "instant loan",          category: "loan",  points: 18, explain: "Predatory or fake loan apps steal contacts and photos." },
+  { phrase: "no cibil",              category: "loan",  points: 20, explain: "Legitimate lenders always check credit history." },
+  { phrase: "processing fee",        category: "loan",  points: 20, explain: "Real banks deduct fees from the loan; they never ask you to UPI it first." },
+
+  // ---- 9. SUSPICIOUS ACTIONS ----
+  { phrase: "click here",            category: "action", points: 20, explain: "Scam messages push you to click links." },
+  { phrase: "click the link",        category: "action", points: 20, explain: "Scam messages push you to click links." },
+  { phrase: "click on the link",     category: "action", points: 20, explain: "Scam messages push you to click links." },
+  { phrase: "click below",           category: "action", points: 20, explain: "Scam messages push you to click links." },
+  { phrase: "tap the link",          category: "action", points: 15, explain: "Scam messages push you to click links." },
+  { phrase: "call this number",      category: "action", points: 20, explain: "Scammers want you to call so they can pressure you." },
+  { phrase: "call now",              category: "action", points: 15, explain: "Scammers want you to call so they can pressure you." },
+  { phrase: "install this app",      category: "action", points: 25, explain: "Never install apps sent through messages." },
+  { phrase: "install the app",       category: "action", points: 25, explain: "Never install apps sent through messages." },
+  { phrase: "download the app",      category: "action", points: 15, explain: "Download apps only from the official Play Store / App Store." },
+  { phrase: "apk",                   category: "action", points: 25, explain: "APK files sent on WhatsApp/SMS often contain banking malware." },
+  { phrase: "anydesk",               category: "action", points: 30, explain: "Scammers use screen-sharing apps to watch you type passwords." },
+  { phrase: "teamviewer",            category: "action", points: 30, explain: "Scammers use remote access apps to take over your phone." },
+  { phrase: "quicksupport",          category: "action", points: 30, explain: "Scammers use remote access apps to take over your phone." },
+  { phrase: "rustdesk",              category: "action", points: 30, explain: "Remote desktop apps allow scammers to control your device." },
+
+  // ---- 10. EXTRA RULES (from Jiyansh's module and the team test messages) ----
+  { phrase: "tell me your otp",      category: "data", points: 30, explain: "Your OTP should remain private." },
+  { phrase: "enter your otp",        category: "data", points: 25, explain: "Be careful when entering an OTP on an unknown website." },
+  { phrase: "share your pin",        category: "data", points: 30, explain: "Never share your banking PIN." },
+  { phrase: "send your pin",         category: "data", points: 30, explain: "Nobody genuine needs your PIN." },
+  { phrase: "enter your upi pin",    category: "data", points: 30, explain: "You never need a PIN to receive money." },
+  { phrase: "enter your atm pin",    category: "data", points: 30, explain: "Your ATM PIN should remain confidential." },
+  { phrase: "to receive money",      category: "refund", points: 15, explain: "Receiving money never needs your PIN." },
+  { phrase: "refund processing fee", category: "refund", points: 20, explain: "Be careful if someone demands money to release a refund." },
+  { phrase: "pay the pending bill",  category: "refund", points: 15, explain: "Fake pending bill demands push you to pay fast." },
+  { phrase: "will be blocked",       category: "urgency", points: 20, explain: "Threats to block you are used to scare you." },
+  { phrase: "will be disconnected",  category: "urgency", points: 20, explain: "Fake disconnection threats push you to pay fast." },
+  { phrase: "will be deactivated",   category: "urgency", points: 20, explain: "Fake deactivation threats push you to act fast." },
+  { phrase: "in 2 hours",            category: "urgency", points: 15, explain: "An ultra-short deadline is used to rush you." },
+  { phrase: "act immediately",       category: "urgency", points: 15, explain: "Scammers pressure people to act without thinking." },
+  { phrase: "do not tell anyone",    category: "urgency", points: 15, explain: "Scammers want you to stay silent so nobody can warn you." },
+  { phrase: "update your kyc now",   category: "kyc", points: 25, explain: "Verify KYC requests through official bank channels." },
+  { phrase: "verify your account immediately", category: "kyc", points: 20, explain: "Urgent verification requests may be suspicious." },
+  { phrase: "you have won a prize",  category: "prize", points: 20, explain: "Unexpected prize claims may be used to trick people." },
+  { phrase: "held at customs",       category: "delivery", points: 15, explain: "Fake customs fees are a common parcel scam." },
+  { phrase: "registration fee",      category: "money", points: 20, explain: "Real jobs do not ask you to pay to start." },
+  { phrase: "no interview",          category: "money", points: 15, explain: "Easy jobs with no interview are usually fake." },
+  { phrase: "need money",            category: "money", points: 20, explain: "Urgent money requests from relatives or friends are a known scam." },
+  { phrase: "send it to this account", category: "money", points: 20, explain: "Be careful when asked to send money to an account in a hurry." },
+  { phrase: "in trouble",            category: "money", points: 10, explain: "Messages claiming someone is in trouble are often used to get money." }
+];
+
+var SAFE_SIGNALS = [
+  { phrase: "do not share",        points: 15, explain: "Genuine messages warn you NOT to share your OTP." },
+  { phrase: "never share",         points: 15, explain: "Genuine messages warn you NOT to share your OTP." },
+  { phrase: "will never ask",      points: 15, explain: "Genuine banks say they will never ask for your details." },
+  { phrase: "is your otp",         points: 10, explain: "A plain OTP message with no link is normal." },
+  { phrase: "valid for",           points: 10, explain: "OTP validity time is normal in genuine messages." },
+  { phrase: "debited from",        points: 10, explain: "Standard transaction alert format." },
+  { phrase: "credited to",         points: 10, explain: "Standard transaction alert format." },
+  { phrase: "if not done by you",  points: 10, explain: "Genuine alerts tell you how to report unauthorized activity." }
+];
+
+// =====================================================================
+// ZONE 2: ENHANCED LINK CHECKER (Jiyansh can keep expanding)
+// =====================================================================
+function checkLink(url) {
+  var points = 0;
+  var reasons = [];
+  var lower = url.toLowerCase();
+
+  // 1. Link shorteners
+  var shorteners = ["bit.ly", "tinyurl.com", "goo.gl", "t.co", "cutt.ly", "is.gd", "rb.gy", "ow.ly", "tiny.cc"];
+  for (var i = 0; i < shorteners.length; i++) {
+    if (lower.includes(shorteners[i])) {
+      points += 20;
+      reasons.push("Shortened link (" + shorteners[i] + ") hides the real website.");
+      break;
+    }
+  }
+
+  // 2. No HTTPS
+  if (lower.startsWith("http://")) {
+    points += 10;
+    reasons.push("Link uses unencrypted http:// instead of https://.");
+  }
+
+  // 3. Direct APK / executable download
+  if (lower.endsWith(".apk") || lower.includes(".apk?")) {
+    points += 35;
+    reasons.push("Link directly downloads an Android .apk file (high malware risk).");
+  }
+
+  // 4. Raw IP address instead of a domain name (e.g. http://103.21.44.12/login)
+  if (/https?:\/\/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/.test(lower)) {
+    points += 30;
+    reasons.push("Link uses a raw IP address instead of a real company domain.");
+  }
+
+  // 5. '@' symbol URL trick (browser ignores everything before '@')
+  if (lower.includes("@")) {
+    points += 25;
+    reasons.push("Link contains '@' which can disguise the real destination.");
+  }
+
+  // 6. High-abuse domain extensions
+  var badEndings = [".xyz", ".top", ".click", ".buzz", ".site", ".online", ".club", ".icu", ".vip", ".tk", ".ml"];
+  for (var j = 0; j < badEndings.length; j++) {
+    if (lower.includes(badEndings[j])) {
+      points += 15;
+      reasons.push("Uses '" + badEndings[j] + "' domain, heavily abused by scammers.");
+      break;
+    }
+  }
+
+  // 7. Brand Impersonation Check (e.g., "sbi-kyc.com" is NOT "sbi.co.in")
+  var brands = [
+    { name: "sbi",      official: ["sbi.co.in", "onlinesbi.sbi", "yonosbi.com"] },
+    { name: "hdfc",     official: ["hdfcbank.com"] },
+    { name: "icici",    official: ["icicibank.com"] },
+    { name: "axis",     official: ["axisbank.com"] },
+    { name: "paytm",    official: ["paytm.com"] },
+    { name: "phonepe",  official: ["phonepe.com"] },
+    { name: "gpay",     official: ["pay.google.com", "google.com"] },
+    { name: "airtel",   official: ["airtel.in"] },
+    { name: "jio",      official: ["jio.com"] },
+    { name: "indiapost",official: ["indiapost.gov.in"] },
+    { name: "incometax",official: ["incometax.gov.in"] }
+  ];
+
+  var domainOnly = lower.replace(/^https?:\/\//, "").split("/")[0].split("?")[0];
+  for (var b = 0; b < brands.length; b++) {
+    if (domainOnly.includes(brands[b].name)) {
+      var isOfficial = false;
+      for (var o = 0; o < brands[b].official.length; o++) {
+        var off = brands[b].official[o];
+        if (domainOnly === off || domainOnly.endsWith("." + off)) {
+          isOfficial = true;
+          break;
+        }
+      }
+      if (!isOfficial) {
+        points += 35;
+        reasons.push("Fake " + brands[b].name.toUpperCase() + " lookalike domain (" + domainOnly + ").");
+      }
+      break;
+    }
+  }
+
+  // 8. Domain stuffed with digits or encoded (punycode) characters
+  var isIpLike = /^\d{1,3}(\.\d{1,3}){3}/.test(domainOnly);
+  var hostParts = domainOnly.split(".");
+  var nameOnly = hostParts.slice(0, -1).join(".");
+  var digitCount = (nameOnly.match(/[0-9]/g) || []).length;
+  var manyDigits = digitCount >= 4 || (nameOnly.length >= 5 && digitCount / nameOnly.length >= 0.4);
+  if (!isIpLike && (manyDigits || domainOnly.includes("xn--"))) {
+    points += 10;
+    reasons.push("Domain has an unusual number pattern or encoded characters.");
+  }
+
+  return { points: points, reasons: reasons };
+}
+
+// =====================================================================
+// ZONE 3: SMART ENGINE (Palash)
+// =====================================================================
+var CATEGORY_CAP = 55;
+
+function getLevel(score) {
+  if (score >= 60) return "High";
+  if (score >= 30) return "Medium";
+  return "Low";
+}
+
+function getAdvice(level, categoriesSeen, hasLink) {
+  if (level === "High") {
+    if (categoriesSeen.includes("authority")) {
+      return "STOP: Real police, CBI, or TRAI never arrest or interrogate people over calls/messages. Block and report on 1930.";
+    }
+    if (categoriesSeen.includes("data") || categoriesSeen.includes("kyc")) {
+      return "DO NOT click any link or share OTP/PIN. Open your official bank app directly to verify.";
+    }
+    return "High likelihood of a scam. Do not reply, click links, install apps, or send money.";
+  }
+  if (level === "Medium") {
+    return hasLink
+      ? "Be cautious: verify the sender independently before clicking the link."
+      : "Looks suspicious. Double-check through an official app or customer care number.";
+  }
+  return "No major scam patterns detected, though you should still never share OTPs or PINs.";
+}
+
+// Normalizes leetspeak & symbol tricks: "0TP" -> "otp", "k.y.c" -> "kyc"
+function normalizeObfuscation(text) {
+  var t = text.toLowerCase();
+  t = t.replace(/0/g, "o").replace(/1/g, "i").replace(/3/g, "e").replace(/@/g, "a").replace(/\$/g, "s");
+  // Collapse single-letter dot/space tricks like "o.t.p" or "k y c"
+  t = t.replace(/\b([a-z])[.\-_ ](?=[a-z]\b)/g, "$1");
+  return t;
+}
+
+function cleanText(text) {
+  var t = normalizeObfuscation(text);
+  t = t.replace(/[^a-z0-9\s]/g, " ");
+  t = t.replace(/\s+/g, " ").trim();
+  return t;
+}
+
+function hasPhrase(cleaned, phrase) {
+  return (" " + cleaned + " ").includes(" " + phrase + " ");
+}
+
+function findLinks(text) {
+  var pattern = /((?:https?:\/\/|www\.)[^\s]+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|in|net|org|xyz|top|click|ly|co|me|info|site|online|link|gov|sbi|vip|icu|club|tk|ml)(?:\/[^\s]*)?)/gi;
+  var found = text.match(pattern);
+  if (found === null) return [];
+  var cleanedLinks = [];
+  for (var i = 0; i < found.length; i++) {
+    cleanedLinks.push(found[i].replace(/[.,!?)]+$/, ""));
+  }
+  return cleanedLinks;
+}
+
+// Pattern-based behavioral detectors (catches dynamic details like phone numbers & money)
+function checkBehavioralPatterns(rawText, flags) {
+  var extraPoints = 0;
+
+  // 1. Personal 10-digit Indian mobile number inside an official-sounding message
+  var hasMobile = /(?:^|[^\d])(?:\+91[\s-]?)?[6-9]\d{9}(?!\d)/.test(rawText);
+  if (hasMobile) {
+    flags.push({
+      found: "Personal mobile number",
+      category: "pattern",
+      points: 15,
+      explain: "Official banks and govt offices use short sender IDs, not personal 10-digit mobile numbers."
+    });
+    extraPoints += 15;
+  }
+
+  // 2. Large money lure (Rs / INR / ₹)
+  var hasMoney = /(?:rs\.?|inr|₹|\$)\s*\d[\d,]*(?:\s*(?:lakh|lac|crore|cr|k))?/i.test(rawText);
+  if (hasMoney) {
+    flags.push({
+      found: "Money amount mentioned",
+      category: "pattern",
+      points: 10,
+      explain: "Specific cash amounts are frequently used as bait or fake penalty threats."
+    });
+    extraPoints += 10;
+  }
+
+  // 3. Obfuscated characters detected (e.g., 0TP, K.Y.C)
+  var rawLower = rawText.toLowerCase();
+  var norm = normalizeObfuscation(rawText);
+  var disguised = false;
+  var watchWords = ["otp", "kyc", "upi", "free"];
+  for (var w = 0; w < watchWords.length; w++) {
+    if (hasPhrase(cleanText(rawText), watchWords[w]) && !hasPhrase(rawLower.replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim(), watchWords[w])) {
+      disguised = true;
+    }
+  }
+  if (disguised) {
+    flags.push({
+      found: "Disguised spelling (e.g., 0TP / K.Y.C)",
+      category: "pattern",
+      points: 20,
+      explain: "Scammers replace letters with numbers or dots to sneak past spam filters."
+    });
+    extraPoints += 20;
+  }
+
+  // 4. Excessive exclamation marks or SHOUTING
+  if (/!{2,}/.test(rawText)) {
+    flags.push({
+      found: "Multiple exclamation marks (!!)",
+      category: "pattern",
+      points: 8,
+      explain: "Exaggerated punctuation is used to create artificial excitement or panic."
+    });
+    extraPoints += 8;
+  }
+
+  return extraPoints;
+}
+
+function analyzeMessage(text) {
+  var cleaned = cleanText(text);
+  var flags = [];
+
+  // Step 1: Match keyword/phrase rules
+  var matched = [];
+  for (var i = 0; i < RULES.length; i++) {
+    if (hasPhrase(cleaned, RULES[i].phrase)) {
+      matched.push(RULES[i]);
+    }
+  }
+
+  // Step 2: Deduplicate overlapping phrases
+  var kept = [];
+  for (var a = 0; a < matched.length; a++) {
+    var isInsideLonger = false;
+    for (var b = 0; b < matched.length; b++) {
+      if (a !== b && matched[b].phrase.length > matched[a].phrase.length &&
+          hasPhrase(matched[b].phrase, matched[a].phrase)) {
+        isInsideLonger = true;
+      }
+    }
+    if (!isInsideLonger) kept.push(matched[a]);
+  }
+
+  // Step 3: Score per category with cap
+  var categoryTotals = {};
+  var categoriesSeen = [];
+  for (var k = 0; k < kept.length; k++) {
+    var r = kept[k];
+    flags.push({ found: r.phrase, category: r.category, points: r.points, explain: r.explain });
+    if (categoryTotals[r.category] === undefined) {
+      categoryTotals[r.category] = 0;
+      categoriesSeen.push(r.category);
+    }
+    categoryTotals[r.category] += r.points;
+  }
+
+  var total = 0;
+  for (var c = 0; c < categoriesSeen.length; c++) {
+    total += Math.min(categoryTotals[categoriesSeen[c]], CATEGORY_CAP);
+  }
+
+  // Step 4: Behavioral & dynamic pattern checks
+  total += checkBehavioralPatterns(text, flags);
+
+  // Step 5: Link checks
+  var links = findLinks(text);
+  for (var j = 0; j < links.length; j++) {
+    var result = checkLink(links[j]);
+    if (result.points > 0) {
+      flags.push({ found: links[j], category: "link", points: result.points, explain: result.reasons.join(" ") });
+      total += result.points;
+    } else {
+      flags.push({ found: links[j], category: "link", points: 5, explain: "Contains a web link—verify the domain carefully before opening." });
+      total += 5;
+    }
+  }
+
+  // Step 6: Multi-tactic combo bonuses
+  if (categoriesSeen.length >= 3) {
+    flags.push({ found: "Multiple scam tactics combined", category: "combo", points: 12,
+                 explain: "Mixes " + categoriesSeen.length + " different manipulation tactics at once." });
+    total += 12;
+  }
+  if (links.length > 0 && categoriesSeen.length >= 1) {
+    flags.push({ found: "Link + pressure/bait wording", category: "combo", points: 10,
+                 explain: "Combining a clickable link with urgency or rewards is a classic phishing trap." });
+    total += 10;
+  }
+
+  // Step 7: Safe signals (only subtract if there isn't a blatant malicious link/APK)
+  for (var s = 0; s < SAFE_SIGNALS.length; s++) {
+    if (hasPhrase(cleaned, SAFE_SIGNALS[s].phrase)) {
+      flags.push({ found: SAFE_SIGNALS[s].phrase, category: "good sign", points: -SAFE_SIGNALS[s].points,
+                   explain: SAFE_SIGNALS[s].explain });
+      total -= SAFE_SIGNALS[s].points;
+    }
+  }
+
+  var score = Math.max(0, Math.min(total, 100));
+  var level = getLevel(score);
+
+  return {
+    score: score,
+    level: level,
+    categories: categoriesSeen,
+    linksFound: links,
+    advice: getAdvice(level, categoriesSeen, links.length > 0),
+    flags: flags
+  };
+}
+
+</script>
+
+<!-- ===================== SCREEN: display code (Agreema) ===================== -->
+<script>
+/* The screen expects each flag to have "explanation", the engine calls it "explain".
+   This small bridge function connects the two. */
+function analyze(message) {
+  var result = analyzeMessage(message);
+  result.flags = result.flags.map(function (f) {
+    return { found: f.found, category: f.category, points: f.points, explanation: f.explain };
+  });
+  return result;
+}
+
+function escapeHtml(text) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/* Show the message with found phrases inside <mark> (only warning signs, not good signs) */
+function highlightMessage(message, flags) {
+  var lower = message.toLowerCase();
+  var ranges = [];
+  flags.forEach(function (flag) {
+    if (flag.points <= 0) return;
+    var word = flag.found.toLowerCase();
+    if (!word) return;
+    var pos = lower.indexOf(word);
+    while (pos !== -1) {
+      ranges.push([pos, pos + word.length]);
+      pos = lower.indexOf(word, pos + word.length);
+    }
+  });
+  ranges.sort(function (a, b) { return a[0] - b[0]; });
+  var html = "", last = 0;
+  ranges.forEach(function (r) {
+    if (r[0] < last) return;
+    html += escapeHtml(message.slice(last, r[0]));
+    html += "<mark>" + escapeHtml(message.slice(r[0], r[1])) + "</mark>";
+    last = r[1];
+  });
+  return html + escapeHtml(message.slice(last));
+}
+
+/* Draw a result on the screen */
+function showResult(result, message) {
+  var level = result.level;
+  document.getElementById("scoreNum").textContent = result.score;
+  var levelEl = document.getElementById("scoreLevel");
+  levelEl.textContent = level + " risk";
+  levelEl.className = "score-level level-" + level;
+  var fill = document.getElementById("scoreFill");
+  fill.className = "fill bg-" + level;
+  fill.style.width = result.score + "%";
+
+  document.getElementById("adviceBox").textContent = result.advice;
+  document.getElementById("msgOut").innerHTML = highlightMessage(message, result.flags);
+
+  var list = document.getElementById("flagList");
+  if (result.flags.length === 0) {
+    list.innerHTML = '<p class="note">No red flags found. Still, if you are unsure, call the company on its official number.</p>';
+  } else {
+    list.innerHTML = result.flags.map(function (flag) {
+      var good = flag.points < 0;
+      var pts = (good ? "" : "+") + flag.points + " points";
+      return '<div class="flag"><div class="flag-top"><span>' + escapeHtml(flag.found) + '</span>' +
+        '<span class="flag-pts' + (good ? ' good' : '') + '">' + pts + '</span></div>' +
+        '<p class="flag-why">' + escapeHtml(flag.explanation) + '</p></div>';
+    }).join("");
+  }
+  document.getElementById("results").hidden = false;
+}
+
+/* Example messages for a quick demo */
+var EXAMPLES = [
+  { label: "Scam: KYC expired + short link",
+    text: "Dear customer, your account blocked due to KYC expired. Update your KYC immediately: http://bit.ly/kyc-upd" },
+  { label: "Scam: Electricity disconnection",
+    text: "Your electricity will be disconnected tonight. Pay the pending bill immediately at tinyurl.com/pay-now" },
+  { label: "Scam: UPI PIN to receive money",
+    text: "Your UPI request of Rs 2,000 is pending. Enter your UPI PIN to receive money." },
+  { label: "Scam: Digital arrest",
+    text: "URGENT: CBI & TRAI notice. Your mobile number will be disconnected in 2 hours due to money laundering. Call 9123456789 immediately." },
+  { label: "Genuine: Login OTP",
+    text: "123456 is your OTP for login. Valid for 10 minutes. Do not share it with anyone." },
+  { label: "Genuine: Refund credited",
+    text: "Your refund of Rs 300 has been credited to your original payment method." }
+];
+
+var pick = document.getElementById("examplePick");
+pick.innerHTML = '<option value="">Choose an example...</option>' +
+  EXAMPLES.map(function (t, i) {
+    return '<option value="' + i + '">' + escapeHtml(t.label) + '</option>';
+  }).join("");
+
+pick.addEventListener("change", function () {
+  if (pick.value === "") return;
+  document.getElementById("msgBox").value = EXAMPLES[Number(pick.value)].text;
+});
+
+document.getElementById("checkBtn").addEventListener("click", function () {
+  var message = document.getElementById("msgBox").value.trim();
+  if (message === "") { alert("Please paste a message first."); return; }
+  showResult(analyze(message), message);
+});
+
+document.getElementById("clearBtn").addEventListener("click", function () {
+  document.getElementById("msgBox").value = "";
+  document.getElementById("results").hidden = true;
+  pick.value = "";
+});
+</script>
+</body>
+</html>
